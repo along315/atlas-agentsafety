@@ -15,8 +15,8 @@ python -m app.schema_check
 
 ## 业务初始化与升级
 
-先由管理员在 /api/admin/products 建立商品和两种可见范围的说明。需要演练审批时再向 /api/admin/simulated-orders 登记模拟订单。开启 SAFETY_DUAL_CONTROL=1 后用第二个审批身份做复核。
+旧版只能操作演练账本。现在按店铺绑定可信渠道，发起人和审批人分开。余额与订单以渠道为准，超时保存未确认操作并独立查回执。本机没有商户授权。启用前须用供应商提供的验收账户验证签收、撤单、退款、发券和对账。
 
-本次为首个独立版本，没有生产数据回填。测试样本通过 `app.bootstrap --seed` 在受控空库中生成。真实账号和口令不随脚本分发。保留原版本与业务卷，升级前运行备份并在新卷恢复验证。发生不兼容时停止写入，在隔离恢复实例上核对账号、店铺、角色、文件和未完成任务，确认后再切换流量。
+从 `6d9c40ef2b` 更新时，先在隔离副本执行 `./scripts/verify-release.sh upgrade`。具体见[数据迁移与回退](../../docs/UPGRADE.md)。更新后需重新登录。首次运行自己的商品请按 [README](../../README.md) 操作，合成样本只允许独立演练空库。
 
-[接口结构](../../docs/API.md) · [实测与限制](../../docs/VERIFICATION.md)
+[接口结构](../../docs/API.md) · [业务复核](../../docs/BUSINESS_REVIEW.md) · [页面复核](../../docs/FRONTEND_REVIEW.md) · [实测与限制](../../docs/VERIFICATION.md)

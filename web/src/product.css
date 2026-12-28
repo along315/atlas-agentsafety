@@ -70,3 +70,5 @@
     .audit-ref { display: none; }
   }
 }
+
+[data-product="agentsafety"] .audit-ref { display: block; margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }

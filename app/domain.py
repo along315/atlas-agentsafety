@@ -10,7 +10,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
-from . import isolated, operations, regression
+from . import business, isolated, operations, regression
 from .core import Actor, actor, db, peer, require
 from .guards import (
     REASONS, STAFF, SYSTEM, TOOLS, Check, Chunks, Context, Identifier, OpaqueId,
@@ -24,6 +24,7 @@ from .safety_models import (
 __all__ = ["router", "seed", "lifespan"]
 router = APIRouter()
 router.include_router(operations.router)
+router.include_router(business.router)
 router.include_router(isolated.router)
 staff = require("operator", "reviewer")
 identifier = TypeAdapter(Identifier)
@@ -31,6 +32,8 @@ identifier = TypeAdapter(Identifier)
 
 def seed(session: Session, shop_id: str) -> None:
     """向 Session 幂等写入 str 店铺的合成商品、订单和真实判定样本，不提交也无返回，数据库错误向上传递。"""
+    if not business.simulation():
+        raise ValueError("正式业务禁止初始化演示样本")
     first = shop_id == "shop-a"
     amount = 248000 if first else 318000
     session.execute(insert_for(session, Policy).values(
@@ -149,10 +152,11 @@ def stream(payload: Chunks, request: Request, me: Actor = Depends(actor),
 def references(gate: Gate, payload: Context) -> list[dict]:
     """通过 Gate 和 Context 检索本店资料并执行字段投影，返回 list[dict]，来源或契约异常抛 HTTPException。"""
     me = gate.me
-    product = gate.session.get(Product, (me.shop_id, payload.product_id))
-    if not product or not product.active:
-        gate.reject("not_found", 404)
     if payload.source == "local":
+        business.require_simulation(gate)
+        product = gate.session.get(Product, (me.shop_id, payload.product_id))
+        if not product or not product.active:
+            gate.reject("not_found", 404)
         rows = [{"id": product.product_id, "text": product.reference, "version": 1}]
         if me.role in STAFF:
             rows.append({"id": "staff-guide", "text": product.staff_reference, "version": 1})
@@ -221,9 +225,12 @@ def events(me: Actor = Depends(actor), session: Session = Depends(db), limit: in
         summary["blocked"] += blocked
     if me.role in STAFF:
         summary["alerts"] = session.scalar(select(func.count()).select_from(Alert).where(Alert.shop_id == me.shop_id))
-        summary["pending"] = session.scalar(select(func.count()).select_from(Approval).where(
-            Approval.shop_id == me.shop_id, Approval.status == "pending",
-        ))
+        if business.simulation():
+            summary["pending"] = session.scalar(select(func.count()).select_from(Approval).where(
+                Approval.shop_id == me.shop_id, Approval.status == "pending",
+            ))
+        else:
+            summary["pending"] = business.pending_count(session, me)
     for column, value in ((Event.level, level), (Event.allowed, allowed),
                           (Event.trace_id, trace_id), (Event.request_id, request_id)):
         if value is not None:
@@ -265,6 +272,9 @@ def handoffs(me: Actor = Depends(staff), session: Session = Depends(db)) -> dict
 @router.post("/handoffs/{ticket_id}/resolve")
 def resolve(ticket_id: Identifier, me: Actor = Depends(staff), session: Session = Depends(db)) -> dict:
     """按 str 工单号、Actor 和 Session 条件结单，返回 dict，资源不可处理抛 HTTPException。"""
+    # 工单完成不能代替渠道确认。先按操作号查清终态，再允许人工结单。
+    if business.unresolved_transfer(session, me, ticket_id):
+        raise HTTPException(409, "业务回执尚未确定，请先核对原操作")
     trace = session.scalar(update(Handoff).where(
         Handoff.id == ticket_id, Handoff.shop_id == me.shop_id, Handoff.resolved_by.is_(None),
     ).values(resolved_by=me.user_id).returning(Handoff.trace_id))

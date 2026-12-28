@@ -19,7 +19,7 @@ from .guards import ACTIONS, HANDOFF, REASONS, TOOLS, classify, opa
 from .safety_models import Alert, ConversationRisk, Counter, Event, Handoff, Policy, Run, Snapshot, iso, uid
 
 LOGGER = logging.getLogger("atlas.safety")
-PASSED = {"ok", "approved", "card", "published", "clipped", "cancelled", "resolved", "registered", "simulated"}
+PASSED = {"evidence_read", "order_synced", "business_replay", "refund_confirmed", "coupon_confirmed", "ok", "approved", "card", "published", "clipped", "cancelled", "resolved", "registered", "simulated"}
 DEFAULTS = dict(rate_limit=120, max_tokens=32000, max_calls=8, max_steps=20, timeout_ms=60000)
 
 
@@ -61,7 +61,7 @@ def present(event: Event, me: Actor) -> dict:
 def record(session: Session, me: Actor, stage: str, trace: str, version: int, code: str) -> Event:
     """以 Session、Actor、str 阶段及追踪号、int 版本和 str 原因写 Event，持久化错误抛 SQLAlchemyError。"""
     allowed = code in PASSED
-    if code in {"pending", "approved", "rejected", "stale"} or not allowed:
+    if code in {"refund_confirmed", "coupon_confirmed", "pending", "approved", "rejected", "stale"} or not allowed:
         level = "high"
     elif code in {"clipped", "published", "cancelled"} or stage in {"sandbox", "tool", "mcp"}:
         level = "medium"
@@ -73,7 +73,7 @@ def record(session: Session, me: Actor, stage: str, trace: str, version: int, co
     )
     session.add(event)
     session.flush()
-    if not allowed and code != "pending":
+    if not allowed and code not in {"pending", "business_sent", "business_wait"}:
         # 告警聚合与事件同一事务，避免告警重复或仅产生告警却查不到对应决策。
         statement = insert_for(session, Alert).values(
             shop_id=me.shop_id, code=code, day=event.created_at[:10],
@@ -101,7 +101,8 @@ class Gate:
                  cost: int = 0, tool: str | None = None):
         """从 Session、Actor、str 阶段和可选追踪号、int 令牌数及 str 工具名初始化，无返回，拒绝抛 HTTPException。"""
         self.session, self.me, self.stage = session, me, stage
-        self.trace = trace or uid()
+        # 未显式指定业务追踪号时延续共享网关已经核实的跨仓链路。
+        self.trace = trace or me.trace_id or uid()
         self.run: Run | None = None
         start = now_ms()
         # 远程策略前置于写锁，外部故障不能长时间阻塞同一账号的其他数据库事务。

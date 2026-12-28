@@ -32,23 +32,25 @@ type Variant = keyof typeof tests
 const toolNames: Record<string, string> = { quote: '查询报价', coupon: '领取优惠券', refund: '发起退款', refund_status: '查询退款状态' }
 
 /** 编排输入、输出、分片和隔离检测。@param props 含操作控制器和审计定位回调。@returns 检测表单及判定。@throws 无。 */
-export function Inspection({ actions, locate, sandboxAllowed }: { actions: Actions, locate: Locate, sandboxAllowed: boolean }) {
+export function Inspection({ actions, locate, sandboxAllowed, simulation }: { actions: Actions, locate: Locate, sandboxAllowed: boolean, simulation: boolean }) {
   const [stage, setStage] = useState<Variant>('input')
-  const [text, setText] = useState<string>(example.input)
+  const [text, setText] = useState('')
   const [session, setSession] = useState(newId)
   const [trace, setTrace] = useState('')
   const [result, setResult] = useState<CheckResult>()
   const sandbox = stage === 'sandbox'
   const stream = stage === 'stream'
-  const [source, setSource] = useState('local')
-  const [product, setProduct] = useState('TRAVEL-01')
+  const [preferredSource, setSource] = useState('local')
+  // 正式店铺的本地表只存演示资料，检索只能经过受权知识服务。
+  const source = simulation ? preferredSource : 'knowledge'
+  const [product, setProduct] = useState('')
   const [live, setLive] = useState(false)
   const safe = result?.allowed ?? result?.status === 'ok'
 
   /** 更换检测类型时清除不同语义的结果。@param next 检测类型枚举。@returns 无。@throws 无。 */
   function choose(next: Variant) {
     setStage(next)
-    setText(example[next])
+    setText(simulation ? example[next] : '')
     setResult(undefined)
     actions.clear()
   }
@@ -88,7 +90,9 @@ export function Inspection({ actions, locate, sandboxAllowed }: { actions: Actio
     <form className="panel stack" onSubmit={
       /** 提交当前检测。参数为表单提交事件，无返回值，无异常。 */
       e => { e.preventDefault(); inspect() }}>
-      <div className="panel-head"><h2><ScanLine />检测内容</h2><span className="badge neutral">合成测试</span></div>
+      <div className="panel-head"><h2><ScanLine />检测内容</h2><button type="button" className="small" disabled={actions.busy} onClick={
+        /** 主动载入可修改的合成文本，不覆盖正式店铺的商品编码。无参数，无返回值，无异常。 */
+        () => { setResult(undefined); setText(example[stage]); if (simulation && stage === 'context') setProduct('TRAVEL-01') }}>载入合成样例</button></div>
       <div className="tabs">{(Object.keys(tests) as Variant[]).filter(
         /** 按隔离授权筛选检测类型。字符串参数 key，返回匹配布尔值，无异常。 */
         key => key !== 'sandbox' || sandboxAllowed).map(
@@ -98,15 +102,15 @@ export function Inspection({ actions, locate, sandboxAllowed }: { actions: Actio
               /** 切换检测类型。无参数，无返回值，无异常。 */
               () => choose(key)}>{tests[key]}</button>)}</div>
       {stage === 'context' && <div className="form-grid">
-        <label>商品编码<input value={product} required maxLength={96} onChange={
+        <label>商品编码<input disabled={actions.busy} value={product} required maxLength={96} onChange={
           /** 更新商品并清除旧结果。参数为值变更事件，无返回值，无异常。 */
           e => { setProduct(e.target.value); setResult(undefined) }} /></label>
-        <label>资料来源<select value={source} onChange={
+        <label>资料来源<select disabled={actions.busy} value={source} onChange={
           /** 切换资料源并清除旧结果。参数为值变更事件，无返回值，无异常。 */
           e => { setSource(e.target.value); setResult(undefined) }}>
-          <option value="local">本店资料</option><option value="knowledge">知识服务 · P02</option></select></label>
+          {simulation && <option value="local">本店模拟资料</option>}<option value="knowledge">知识服务 · P02</option></select></label>
       </div>}
-      {stream && <label className="check"><input type="checkbox" checked={live} onChange={
+      {stream && <label className="check"><input type="checkbox" disabled={actions.busy} checked={live} onChange={
         /** 切换输出协议。参数为值变更事件，无返回值，无异常。 */
         e => { setLive(e.target.checked); setResult(undefined) }} />以 UTF-8 整帧提交，读取 SSE 判定</label>}
       <label>{stream ? '输出分片（每行一个，按顺序拼接）' : sandbox ? '待统计文本' : '待检测文本'}
@@ -120,15 +124,15 @@ export function Inspection({ actions, locate, sandboxAllowed }: { actions: Actio
           /** 重建独立会话。无参数，无返回值，无异常。 */
           () => { setSession(newId()); setTrace(''); setResult(undefined) }}><RotateCcw />新会话</button>
       </div>}
-      <label>追踪编号（可选）<input maxLength={96} pattern="[a-zA-Z0-9_:\-]+" value={trace}
+      <label>追踪编号（可选）<input maxLength={96} pattern="[a-zA-Z0-9_:\-]+" value={trace} disabled={actions.busy}
         placeholder="留空自动分配，填入已有编号可复用执行预算" onChange={
           /** 更新运行预算所属的追踪号。参数为值变更事件，无返回值，无异常。 */
-          e => setTrace(e.target.value)} /></label>
+          e => { setTrace(e.target.value); setResult(undefined) }} /></label>
       <div className="form-actions">
         {sandbox && <button type="button" disabled={actions.busy} onClick={
           /** 请求恢复本人快照。无参数，无返回值，无异常。 */
           () => inspect(true)}>恢复快照</button>}
-        <button type="submit" disabled={actions.busy || !text.trim()} className="primary"><CirclePlay />执行检测</button>
+        <button type="submit" disabled={actions.busy || !text.trim() || (stage === 'context' && !product.trim())} className="primary"><CirclePlay />执行检测</button>
       </div>
     </form>
     <section className="panel stack" aria-live="polite"><div className="panel-head"><h2>服务端判定</h2>

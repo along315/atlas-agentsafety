@@ -2,13 +2,13 @@
 
 把请求、工具授权、执行和审批串成可追溯的审计记录。按追踪号查看分片输出为何被拦截，或查明哪次授权改变了订单状态。
 
-[查看实机操作视频 · 26.4 秒](docs/media/walkthrough.mp4)　[快速启动](docs/QUICKSTART.md)　[接口清单](docs/API.md)　[工程实现](docs/ENGINEERING.md)　[验收记录](docs/VERIFICATION.md)
+[查看实机操作视频 · 27.0 秒](docs/media/walkthrough.mp4)　[五轮复审与复验](docs/RELEASE.md)　[快速启动](docs/QUICKSTART.md)　[接口清单](docs/API.md)　[工程实现](docs/ENGINEERING.md)　[验收记录](docs/VERIFICATION.md)
 
 ![智能体安全审计的操作工作台](docs/media/overview.png)
 
 ## 运行自己的实例
 
-需要 Linux、Bash、Docker Engine 和 Compose 插件、Buildx、Python 3、OpenSSL、GNU coreutils 与 flock。使用能读取此私有仓库的 GitHub 账号。Docker 会构建前后端并准备 PostgreSQL，首次启用 CLI 时会下载本地模型。无需在宿主机安装 Node 或单独维护 PostgreSQL。
+需要 Linux、Bash、Docker Engine 和 Compose 插件、Buildx、Python 3、OpenSSL、GNU coreutils 与 flock。公开仓库可以直接克隆。Docker 会构建前后端并准备 PostgreSQL，首次启用 CLI 时会下载本地模型。无需在宿主机安装 Node 或单独维护 PostgreSQL。
 
 ```bash
 git clone https://github.com/along315/atlas-agentsafety.git
@@ -21,9 +21,24 @@ curl -fsS http://127.0.0.1:8611/health
 
 打开 [本机工作台](http://127.0.0.1:8611/)，使用刚创建的账号和交互输入的口令登录。默认仅监听回环地址。远程部署需要 HTTPS 代理，按[正式部署与恢复](docs/QUICKSTART.md)初始化。
 
-先由管理员在 /api/admin/products 建立商品和两种可见范围的说明。需要演练审批时再向 /api/admin/simulated-orders 登记模拟订单。开启 SAFETY_DUAL_CONTROL=1 后用第二个审批身份做复核。
+## 首次检查一条顾客提问
 
+1. 用本店管理员登录「安全检测」，选择「用户输入」，将待检测文本替换为“植物园通行证（GARDEN-PASS）如何激活？”，点击「执行检测」。单次文本检查无需先登记商品。
+2. 在「服务端判定」看放行结果、原因及策略版本，点击「查看事件」。记下请求编号，改用同一追踪编号检索，核对刚才的事件属于这次检测。
+3. 切换「流式输出」，按两行输入“内部底”和“价信息”，执行后查看安全输出和审计原因，确认没有把敏感原文发给顾客。这里验证的是本地策略，默认文字 CLI 不提供云端风控或交易授权。
+4. 若还要处理订单，先核对业务模式。只有模拟模式可在「退款审批」登记模拟商品和订单，模拟金额使用 USD。正式通道需按店配置 `SAFETY_BUSINESS_JSON` 对接可信业务服务，并由另一名审核员复核。回执未确认时先对账，不重复发起退款。
 
+## 正式退款与发券
+
+旧版只能操作演练账本。现在按店铺绑定可信渠道，发起人和审批人分开。余额与订单以渠道为准，超时保存未确认操作并独立查回执。
+
+本机没有商户授权。启用前须用供应商提供的验收账户验证签收、撤单、退款、发券和对账。
+
+[业务复核](docs/BUSINESS_REVIEW.md) · [页面复核](docs/FRONTEND_REVIEW.md) · [部署与账号](docs/DEPLOYMENT_REVIEW.md) · [升级和回退](docs/UPGRADE.md) · [就绪检查](docs/READINESS.md)
+
+下图来自本机 HTTPS 配置，使用独立空库创建管理员后登录。没有导入演练数据。部署时先用 `/health` 确认进程存活，再检查 `/ready` 和管理员接口 `/api/admin/readiness`。上游凭据及模型效果另行验收。
+
+![智能体安全审计首次登录](docs/media/production.png)
 
 ## 复现视频中的案例
 
@@ -73,6 +88,10 @@ flowchart LR
 
 | 命令 | 作用 |
 |---|---|
+| `./scripts/verify-release.sh fresh` | 用正式配置从版本 SQL 建立独立空库，检查两店权限、会话与本仓业务 |
+| `./scripts/verify-release.sh upgrade` | 通过 Git 历史恢复上版结构，带数据升级并执行相同检查 |
+| `./scripts/atlas.sh account create editor shop-a operator 运营` | 交互创建独立岗位账号 |
+| `./scripts/atlas.sh account revoke editor shop-a operator` | 撤销该账号已有会话 |
 | `./scripts/atlas.sh config` | 校验配置，不输出完整密钥 |
 | `./scripts/atlas.sh test` | 构建页面并在隔离容器中运行后端测试 |
 | `./scripts/atlas.sh logs app` | 查看近期应用日志 |
@@ -92,7 +111,7 @@ python -m pytest -q
 
 ## 交付范围
 
-隔离执行器只接收受限的文本任务。通用浏览器沙箱和真实支付退款系统均未接入。生产还需验证外部策略、高并发审计积压、人工值守与留存策略。
+隔离执行器只接收受限的文本任务。正式交易须配置并验证商户接口，未实际划款。生产还需验证外部策略、高并发审计积压、人工值守与留存策略。
 
 - [产品目标与权限](docs/PRODUCT.md) · [分项验收设计](docs/DELIVERY.md) · [前端版本说明](web/docs/features/README.md)
 - [后端版本与建库](versions/f-261228-atlas-agentsafety/update.md) · [OpenAPI 文件](docs/openapi.json) · [运维手册](docs/OPERATIONS.md)

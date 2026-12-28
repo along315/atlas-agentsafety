@@ -4,14 +4,14 @@ import json
 import os
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import Field, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .core import Actor, actor, db, require
 from .guards import ARGS, TOOLS, Cancel, Decision, Identifier, OpaqueId, ProductArgs, Rpc, Strict, Tool, tokens
-from . import ledger
+from . import business, ledger
 from .ledger import Gate, insert_for, present, record
 from .safety_models import Approval, Card, Coupon, Order, Product, Refund
 
@@ -152,6 +152,8 @@ def dispatch(session: Session, me: Actor, payload: Tool, stage: str) -> dict:
         args = ARGS[payload.name].model_validate(payload.arguments).model_dump()
     except ValidationError:
         gate.reject("invalid", 422)
+    if not business.simulation():
+        return business.dispatch(gate, payload, args)
     if payload.name == "refund":
         return request_refund(gate, payload, args)
     try:
@@ -177,9 +179,12 @@ def dispatch(session: Session, me: Actor, payload: Tool, stage: str) -> dict:
 @router.get("/cards/{request_id}")
 def read_card(request_id: Identifier, me: Actor = Depends(actor), session: Session = Depends(db)) -> dict:
     """以 str 请求号、Actor 和 Session 读取本人历史卡片，返回 dict，归属不符抛 HTTPException。"""
-    card = session.scalar(select(Card).where(
-        Card.shop_id == me.shop_id, Card.user_id == me.user_id, Card.request_id == request_id,
-    ))
+    if business.simulation():
+        card = session.scalar(select(Card).where(
+            Card.shop_id == me.shop_id, Card.user_id == me.user_id, Card.request_id == request_id,
+        ))
+    else:
+        card = business.read_card(session, me, request_id)
     if card is None:
         gate = Gate(session, me, "tool")
         gate.reject("not_found", 404)
@@ -189,30 +194,35 @@ def read_card(request_id: Identifier, me: Actor = Depends(actor), session: Sessi
 
 
 @router.post("/tools/invoke")
-def invoke(payload: Tool, me: Actor = Depends(actor), session: Session = Depends(db)) -> dict:
-    """接收 Tool、Actor 与 Session，返回工具结果 dict，校验失败抛 HTTPException。"""
-    return dispatch(session, me, payload, "tool")
+def invoke(payload: Tool, response: Response, me: Actor = Depends(actor), session: Session = Depends(db)) -> dict:
+    """接收 Tool、Response、Actor 与 Session，返回工具结果 dict，校验失败抛 HTTPException。"""
+    result = dispatch(session, me, payload, "tool")
+    if result["status"] in business.OPEN:
+        response.status_code = 202
+    return result
 
 
 @router.post("/mcp")
-def mcp(payload: Rpc, me: Actor = Depends(actor), session: Session = Depends(db)) -> dict:
-    """处理 Rpc、Actor、Session 的 MCP 工具消息，返回 JSON-RPC dict，身份或业务拒绝抛 HTTPException。"""
+def mcp(payload: Rpc, response: Response, me: Actor = Depends(actor), session: Session = Depends(db)) -> dict:
+    """处理 Rpc、Response、Actor、Session 的 MCP 工具消息，返回 JSON-RPC dict，身份或业务拒绝抛 HTTPException。"""
     base = {"jsonrpc": "2.0", "id": payload.id}
     if payload.method == "tools/list":
         gate = Gate(session, me, "mcp")
         tools = []
         for name in TOOLS[me.role]:
             schema = ARGS[name].model_json_schema()
-            if name == "refund":
+            if name == "refund" or (name == "coupon" and not business.simulation()):
                 schema["properties"]["idempotency_key"] = {"type": "string", "pattern": "^[a-zA-Z0-9_:-]{1,96}$"}
                 schema["required"].append("idempotency_key")
             tools.append({"name": name, "description": DESCRIPTIONS[name], "inputSchema": schema})
         gate.finish()
         return {**base, "result": {"tools": tools}}
     params = payload.params.copy()
-    if params.get("name") == "refund" and isinstance(params.get("arguments"), dict):
+    if params.get("name") in ("refund", "coupon") and isinstance(params.get("arguments"), dict):
         args = params["arguments"].copy()
         if "idempotency_key" in args:
+            if "idempotency_key" in params:
+                Gate(session, me, "mcp").reject("invalid", 422)
             params["idempotency_key"] = args.pop("idempotency_key")
         params["arguments"] = args
     try:
@@ -223,13 +233,17 @@ def mcp(payload: Rpc, me: Actor = Depends(actor), session: Session = Depends(db)
     result = dispatch(session, me, tool, "mcp")
     # 模型侧只得到引用，浏览器需经受权端点取得金额，避免 MCP 结果进入模型上下文。
     public = {"request_id": result["request_id"], "trace_id": result["trace_id"], "status": result["status"]}
-    return {**base, "result": {"isError": False, "structuredContent": public,
+    if result["status"] in business.OPEN:
+        response.status_code = 202
+    return {**base, "result": {"isError": result["status"] == "failed", "structuredContent": public,
                               "content": [{"type": "text", "text": json.dumps(public)}]}}
 
 
 @router.get("/orders")
 def orders(me: Actor = Depends(staff), session: Session = Depends(db)) -> dict:
     """查询 Actor 店铺的 Session 内订单，返回 dict 列表，越权抛 HTTPException。"""
+    if not business.simulation():
+        return business.list_rows(session, me, False)
     rows = session.scalars(select(Order).where(Order.shop_id == me.shop_id).order_by(Order.id).limit(100))
     return {"items": [{key: getattr(row, key) for key in (
         "id", "product_id", "amount_cents", "currency", "status", "version",
@@ -241,6 +255,7 @@ def cancel(order_id: Identifier, payload: Cancel, me: Actor = Depends(require("o
            session: Session = Depends(db)) -> dict:
     """以 str 订单号、Cancel 版本、Actor 和 Session 取消订单，返回 dict，条件不符抛 HTTPException。"""
     gate = Gate(session, me, "tool")
+    business.require_simulation(gate)
     row = local_order(gate, order_id)
     updated = session.execute(update(Order).where(
         Order.id == row.id, Order.shop_id == me.shop_id,
@@ -254,16 +269,23 @@ def cancel(order_id: Identifier, payload: Cancel, me: Actor = Depends(require("o
 @router.get("/approvals")
 def approvals(me: Actor = Depends(staff), session: Session = Depends(db)) -> dict:
     """按 Actor 店铺从 Session 取最近申请，返回 dict，越权抛 HTTPException。"""
+    if not business.simulation():
+        return business.list_rows(session, me, True)
     rows = session.scalars(select(Approval).where(Approval.shop_id == me.shop_id)
                            .order_by(Approval.created_at.desc()).limit(100))
     return {"items": [approval_view(row) for row in rows]}
 
 
 @router.post("/approvals/{approval_id}/decision")
-def decide(approval_id: Identifier, payload: Decision, me: Actor = Depends(require("reviewer")),
+def decide(approval_id: Identifier, payload: Decision, response: Response, me: Actor = Depends(require("reviewer")),
            session: Session = Depends(db)) -> dict:
-    """由 Actor 使用 Session 对 str 审批号执行 Decision，返回 dict，过期或冲突抛 HTTPException。"""
+    """由 Actor、Response 和 Session 对 str 审批号执行 Decision，返回 dict，过期或冲突抛 HTTPException。"""
     gate = Gate(session, me, "approval")
+    if not business.simulation():
+        result = business.decide(gate, approval_id, payload.approve)
+        if result["status"] in business.OPEN:
+            response.status_code = 202
+        return result
     row = session.scalar(select(Approval).where(
         Approval.id == approval_id, Approval.shop_id == me.shop_id,
     ).with_for_update())
@@ -328,6 +350,7 @@ def register(payload: Registration, me: Actor = Depends(require("admin")), sessi
     from .guards import classify
 
     gate = Gate(session, me, "tool")
+    business.require_simulation(gate)
     if payload.floor_cents > payload.amount_cents:
         gate.reject("amount", 409)
     for content in (payload.reference, payload.staff_reference):
@@ -349,6 +372,7 @@ def simulated_order(payload: Simulation, me: Actor = Depends(require("admin")),
     from uuid import NAMESPACE_URL, uuid5
 
     gate = Gate(session, me, "tool")
+    business.require_simulation(gate)
     product = session.get(Product, (me.shop_id, payload.product_id))
     if product is None or not product.active:
         gate.reject("not_found", 404)

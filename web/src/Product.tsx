@@ -8,6 +8,7 @@ import { PRODUCT_ID, PRODUCT_TITLE } from './config'
 import { Feedback, ReadState, roles, useActions, useMenu, useRead } from './AuditControls'
 import { Alerts, EventExplorer, type Locate, type Target } from './EventExplorer'
 import { Inspection, PolicyEditor, Regressions, type Policy } from './Inspection'
+import { BusinessPanel, type Business } from './Business'
 import { Refunds } from './Refunds'
 import { ResponseQueue } from './ResponseQueue'
 import { ToolCheck } from './ToolCheck'
@@ -17,7 +18,7 @@ import './product.css'
 const entries = {
   events: ['审计事件', Fingerprint, '按追踪或请求编号，复核访问决策与命中规则。'],
   alerts: ['去重告警', BellRing, '查看同一天重复触发的风险，定位最近一次追踪。'],
-  refunds: ['退款审批', ClipboardCheck, '核对支付快照，跟进模拟退款的人工审批。'],
+  refunds: ['退款审批', ClipboardCheck, '核对支付快照，复核退款申请与渠道回执。'],
   tickets: ['人工处置', Headset, '查看风险工单，按追踪编号核对处置记录。'],
   checks: ['安全检测', ScanLine, '向当前策略提交合成样本，检查输入、输出与隔离执行。'],
   tools: ['工具核验', Wrench, '使用当前身份验证业务卡片与 MCP 调用范围。'],
@@ -35,6 +36,8 @@ export default function Product({ user }: { user: User }) {
   const menu = useMenu()
   const actions = useActions()
   const policy = useRead<Policy>('/api/policy', actions.revision)
+  const business = useRead<Business>(['tools', 'refunds', 'checks'].includes(page) ? '/api/business' : '', actions.revision)
+  const channel = business.data
   const staff = ['admin', 'operator', 'reviewer'].includes(user.role)
   const [title, , caption] = entries[page]
   /** 切换视图并回收窄屏焦点。@param next 目标页面枚举。@returns 无。@throws 无。 */
@@ -92,12 +95,15 @@ export default function Product({ user }: { user: User }) {
               () => go('checks')}><ScanLine />安全检测</button>}</div></div>
         <Feedback actions={actions} />
         {!policy.data && (policy.error || page === 'policy' || page === 'tools') && <ReadState {...policy} retry={actions.reload} />}
+        {(page === 'tools' || page === 'refunds') && (channel
+          ? <BusinessPanel business={channel} />
+          : <ReadState {...business} retry={actions.reload} />)}
         {page === 'events' && <EventExplorer key={target.field + target.value} {...{ actions, locate, target }} />}
         {page === 'alerts' && <Alerts {...{ actions, locate }} />}
-        {page === 'checks' && <Inspection {...{ actions, locate }} sandboxAllowed={staff || user.role === 'agent'} />}
+        {page === 'checks' && <Inspection {...{ actions, locate }} simulation={channel?.mode === 'simulation'} sandboxAllowed={staff || user.role === 'agent'} />}
         {page === 'tickets' && <ResponseQueue {...{ actions, locate }} />}
-        {page === 'refunds' && <Refunds {...{ actions, locate, user }} />}
-        {page === 'tools' && policy.data && <ToolCheck {...{ actions, locate }} policy={policy.data} />}
+        {page === 'refunds' && channel && channel.mode !== 'disabled' && <Refunds key={channel.mode + channel.provider} {...{ actions, locate, user }} business={channel} refreshing={business.loading} />}
+        {page === 'tools' && policy.data && channel && channel.mode !== 'disabled' && <ToolCheck key={channel.mode + channel.provider + policy.data.tools.join()} {...{ actions, locate }} business={channel} refreshing={business.loading || policy.loading} policy={policy.data} />}
         {page === 'policy' && policy.data && <PolicyEditor staff={staff} actions={actions} policy={policy.data} admin={user.role === 'admin'} />}
         {page === 'regression' && <Regressions actions={actions} />}
       </main>
